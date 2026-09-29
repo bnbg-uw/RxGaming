@@ -21,6 +21,29 @@ namespace rxgaming {
     RxGamingProjectArea::RxGamingProjectArea(std::vector<RxGamingRxUnit> units) : rxUnits(std::move(units)) {}
 
     namespace {
+        std::string crs_to_string(const lapis::CoordRef& crs) {
+            std::ostringstream stream;
+            stream
+                << "epsg=" << crs.getEPSG()
+                << " shortName=" << crs.getShortName();
+            const auto wkt = crs.getSingleLineWKT();
+            if (!wkt.empty()) {
+                stream << " wkt=" << wkt;
+            }
+            return stream.str();
+        }
+
+        std::string extent_to_string(const lapis::Extent& extent) {
+            std::ostringstream stream;
+            stream
+                << "[xmin=" << extent.xmin()
+                << ", xmax=" << extent.xmax()
+                << ", ymin=" << extent.ymin()
+                << ", ymax=" << extent.ymax()
+                << "]";
+            return stream.str();
+        }
+
         void emit_progress(
             const ProgressCallback& progressCallback,
             const std::string& stage,
@@ -84,6 +107,7 @@ namespace rxgaming {
         emit_progress(progressCallback, "load_mask", "Loading shared mask raster");
         auto l = lapis::VectorDataset<lapis::MultiPolygon>(processedfolder::stringOrThrow(lidar->tileLayoutVector()));
         auto mask = lapis::Raster<lapis::cell_t>(processedfolder::stringOrThrow(lidar->maskRaster()));
+        unitPolygon.projectInPlace(mask.crs());
         const int totalUnits = (int)unitPolygon.nFeature();
         emit_progress(
             progressCallback,
@@ -136,7 +160,24 @@ namespace rxgaming {
                 try {
                     if (mask.dataOverlapsMultiPolygon(unit.getGeometry())) {
                         auto thisMask = mask;
-                        thisMask = lapis::cropRaster(thisMask, unit.getGeometry().boundingBox(), lapis::SnapType::out);
+                        try {
+                            thisMask = lapis::cropRaster(thisMask, unit.getGeometry().boundingBox(), lapis::SnapType::out);
+                        }
+                        catch (const lapis::CRSMismatchException& e) {
+                            const auto& unitExtent = unit.getGeometry().boundingBox();
+                            std::ostringstream message;
+                            message
+                                << "[Thread " << thisThreadNum << "] Unit " << i << " (" << name
+                                << ") mask crop CRS mismatch"
+                                << " unitExtent=" << extent_to_string(unitExtent)
+                                << " maskExtent=" << extent_to_string(thisMask)
+                                << " unitCrs={" << crs_to_string(unitExtent.crs()) << "}"
+                                << " maskCrs={" << crs_to_string(thisMask.crs()) << "}"
+                                << " lidar.crs={" << crs_to_string(lidar->crs()) << "}"
+                                << ": " << e.what();
+                            emit_progress(progressCallback, "unit_debug", message.str(), i, name, completedUnits.load(), totalUnits);
+                            throw;
+                        }
                         thisMask.maskByMultiPolygon(unit.getGeometry());
                         thisMask = lapis::trimRaster(thisMask);
 
@@ -171,17 +212,52 @@ namespace rxgaming {
                                     }
 
                                     lapis::VectorDataset<lapis::Point> pts(lidar->highPoints(j)->string());
-                                    auto unitE = unit.getGeometry().boundingBox();
                                     for (int k = 0; k < pts.nFeature(); k++) {
-                                        auto xy = lidar->coordGetter()(pts.getFeature(k));
-                                        if (unitE.contains(xy.x, xy.y)) {
-                                            if (thisMask.atXY(xy.x, xy.y).has_value()) {
-                                                auto val = thisBasinMap.atXY(xy.x, xy.y);
+                                        auto xy = lidar->coordGetterPoint()(pts.getFeature(k));
+                                        if (thisMask.contains(xy.x, xy.y)) {
+                                            bool pointInMask = false;
+                                            try {
+                                                pointInMask = thisMask.atXY(xy.x, xy.y).has_value();
+                                            }
+                                            catch (const std::exception& e) {
+                                                std::ostringstream message;
+                                                message
+                                                    << "[Thread " << thisThreadNum << "] Unit " << i << " (" << name
+                                                    << ") mask lookup failed for tile " << j
+                                                    << " pointIndex=" << k
+                                                    << " xy=(" << xy.x << ", " << xy.y << ")"
+                                                    << " maskExtent=" << extent_to_string(thisMask)
+                                                    << ": " << e.what();
+                                                emit_progress(progressCallback, "unit_debug", message.str(), i, name, completedUnits.load(), totalUnits);
+                                                throw;
+                                            }
+
+                                            if (pointInMask) {
+                                                if (!thisBasinMap.contains(xy.x, xy.y)) {
+                                                    continue;
+                                                }
+                                                xtl::xoptional<int> val;
+                                                try {
+                                                    val = thisBasinMap.atXY(xy.x, xy.y);
+                                                }
+                                                catch (const std::exception& e) {
+                                                    std::ostringstream message;
+                                                    message
+                                                        << "[Thread " << thisThreadNum << "] Unit " << i << " (" << name
+                                                        << ") basin lookup failed for tile " << j
+                                                        << " pointIndex=" << k
+                                                        << " xy=(" << xy.x << ", " << xy.y << ")"
+                                                        << " basinExtent=" << extent_to_string(thisBasinMap)
+                                                        << " maskExtent=" << extent_to_string(thisMask)
+                                                        << ": " << e.what();
+                                                    emit_progress(progressCallback, "unit_debug", message.str(), i, name, completedUnits.load(), totalUnits);
+                                                    throw;
+                                                }
                                                 if (!val.has_value()) {
                                                     continue;
                                                 }
                                                 double a = (double)basinIdToNcells[val.value()] * thisBasinMap.xres() * thisBasinMap.yres();
-                                                auto height = lidar->heightGetter()(pts.getFeature(k));
+                                                auto height = lidar->heightGetterPoint()(pts.getFeature(k));
                                                 //at some point the vert unit for dbh should not be hard coded.
                                                 taos.addTao(xy,
                                                     height,

@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <mutex>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -23,6 +25,27 @@ namespace {
 
     bool nearlyEqual(double lhs, double rhs, double tolerance = 1e-6) {
         return std::abs(lhs - rhs) <= tolerance;
+    }
+
+    void printProgressEvent(const rxgaming::ProgressEvent& event) {
+        static std::mutex progressMutex;
+        std::lock_guard<std::mutex> lock(progressMutex);
+
+        std::ostringstream line;
+        line << "[progress] stage=" << event.stage;
+        if (event.completed >= 0 && event.total >= 0) {
+            line << " completed=" << event.completed << "/" << event.total;
+        }
+        if (event.unitIndex >= 0) {
+            line << " unitIndex=" << event.unitIndex;
+        }
+        if (!event.unitName.empty()) {
+            line << " unitName=" << event.unitName;
+        }
+        if (!event.message.empty()) {
+            line << " message=" << event.message;
+        }
+        std::cout << line.str() << "\n" << std::flush;
     }
 
     bool sameTreatmentOutcome(const RxGamingRxUnit& lhs, const RxGamingRxUnit& rhs) {
@@ -220,7 +243,10 @@ int main(int argc, char** argv) {
         rxgaming::set_proj_db_path(projDataDirArg);
 
         std::cout << "Constructing RxGamingProjectArea...\n" << std::flush;
-        rxgaming::RxGamingProjectArea projectArea(settings);
+        rxgaming::ProgressCallback progressCallback = [](const rxgaming::ProgressEvent& event) {
+            printProgressEvent(event);
+        };
+        rxgaming::RxGamingProjectArea projectArea(settings, progressCallback);
         std::cout << "Construction complete.\n";
         std::cout << "Units loaded: " << projectArea.rxUnits.size() << "\n";
 
@@ -276,7 +302,9 @@ int main(int argc, char** argv) {
                 qmd = qmd / 0.00007854;
                 qmd = std::sqrt(qmd);
 
-                unit.targetStructure.tph = target / std::pow(qmd / 25, 1.605);
+                target = target * 2.47;
+
+                unit.targetStructure.tph = target / std::pow(qmd / 25.4, 1.605);
                 unit.targetStructure.ba = unit.targetStructure.tph * 0.00007854 * std::pow(qmd, 2);
                 if(name == "E1" || name == "E2" || name == "A" || name == "B") {
                     unit.dbhMax = 60.706;
