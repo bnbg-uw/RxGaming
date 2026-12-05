@@ -37,6 +37,25 @@
             "type": "cppvsdbg",
             "request": "attach",
             "processId": "${command:pickProcess}"
+        },
+        {
+            "name": "Debug projectarea smoke",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/release/Debug/rxgaming_projectarea_smoke.exe",
+            "requireExactSource": true,
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "F:/rxgaming_refactor/rxgaming/resources",
+                "D:/backbone/backbonewithtargetse.shp",
+                "F:/rxgaming_refactor/rxgaming/resources/mcs_prop.csv",
+                "-",
+                "D:/backbone/backboneNorth_Norcal_unit_4/backboneNorth_Norcal_unit_4/backbone.gpkg",
+                "DA_SETTING",
+                "1"
+            ],
+            "stopAtEntry": true,
+            "externalConsole": false
         }
     ]
 }
