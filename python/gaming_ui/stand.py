@@ -8,8 +8,8 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, ListedColormap, hsv_to_rgb
 from scipy.stats import gaussian_kde
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QHBoxLayout, QWidget
+from PySide6.QtCore import QSignalBlocker, QTimer
+from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QWidget
 
 from rxgaming_core import RxUnit, StructureSummary, TreatmentEngine
 from .sidebar import UnitSidebar
@@ -230,13 +230,20 @@ class StandViewCoordinator(QWidget):
         self.refresh_current_page(trigger=trigger)
 
     def _on_show_treatment_toggled(self, checked: bool) -> None:
-        self.sidebar.stand_controls.set_show_treatment_checked(checked)
+        controls = self.sidebar.stand_controls
         if checked and self.rx_units:
             unit = self.current_unit()
-            self.treatment_engine.do_treatment(unit, self.dbh_min(), self.dbh_max())
+            try:
+                self.treatment_engine.do_treatment(unit, self.dbh_min(), self.dbh_max())
+            except Exception as exc:
+                self.state.show_treatment = False
+                with QSignalBlocker(controls.show_treatment_button):
+                    controls.set_show_treatment_checked(False)
+                QMessageBox.warning(self, "Treatment failed", f"{unit.name}\n\n{exc}")
+                return
             self._treated_unit_ids.add(id(unit))
-            self.sidebar.model.refresh()
             self._notify_landscape_invalidated()
+        controls.set_show_treatment_checked(checked)
         self.state.show_treatment = checked
         self._mark_all_pages_dirty()
         self.refresh_all(trigger="show_treatment_toggled")

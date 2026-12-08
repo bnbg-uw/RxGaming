@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 
 from activity import Activity, SavedState, WindowMode
 from gamingactivity import GamingActivity
-from persistence import build_form_state, write_project_settings_file
+from persistence import build_form_state, project_root_has_existing_save, write_project_settings_file
 from rxgaming_core import (
     ProjectArea,
     ProjectSettings,
@@ -209,6 +209,18 @@ class ProjectSettingsActivity(Activity):
             self.notify_exception(str(exc))
             return
 
+        if auto_save_path is not None and project_root_has_existing_save(auto_save_path):
+            answer = QMessageBox.question(
+                self.window,
+                "Overwrite existing save?",
+                f"This folder already contains saved RxGaming files.\n\n{auto_save_path}\n\n"
+                "Use this Auto-Save folder and allow existing project or settings files to be overwritten?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
         self.text_output.clear()
         self._append_progress("Processing started:")
         self.start_button.setEnabled(False)
@@ -222,7 +234,7 @@ class ProjectSettingsActivity(Activity):
             self.fia_path,
             str(lidar_data_path),
             self.unit_name_edit.text(),
-            self.auto_save_line_edit.text() if self.auto_save_checkbox.isChecked() else "",
+            str(auto_save_path) if auto_save_path is not None else "",
             self.threads_edit.value(),
             vertical_units,
             dem_path,
@@ -237,7 +249,7 @@ class ProjectSettingsActivity(Activity):
             return
         self._progress_timer.start()
 
-    def start_gamingactivity(self, result: Any) -> None:
+    def start_gamingactivity(self, result: Any, auto_save_path: str) -> None:
         if not isinstance(result, dict):
             self.notify_exception(str(result))
             return
@@ -249,15 +261,18 @@ class ProjectSettingsActivity(Activity):
             return
 
         try:
-            autosave_path = self.auto_save_line_edit.text() if self.auto_save_checkbox.isChecked() else None
+            form_state = self._collect_form_state()
+            form_state["auto_save_enabled"] = bool(auto_save_path)
+            if auto_save_path:
+                form_state["auto_save_path"] = auto_save_path
             Activity.start_activity(
                 GamingActivity,
                 None,
                 {
                     "ProjectSettings": project_settings,
                     "ProjectArea": project_area,
-                    "ProjectSettingsForm": self._collect_form_state(),
-                    "ProjectSnapshotPath": autosave_path,
+                    "ProjectSettingsForm": form_state,
+                    "ProjectSnapshotPath": auto_save_path or None,
                     "SessionState": {},
                 },
                 WindowMode.Sibling,
@@ -350,7 +365,7 @@ class ProjectSettingsActivity(Activity):
             "project_area": project_area,
         }
         self._dispose_worker()
-        self.start_gamingactivity(result)
+        self.start_gamingactivity(result, worker.save_path)
 
     def _render_progress_snapshot(self, snapshot: Any) -> str:
         message = str(getattr(snapshot, "message", "") or getattr(snapshot, "error", ""))

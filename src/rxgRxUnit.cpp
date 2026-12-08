@@ -375,8 +375,17 @@ namespace rxgaming {
         return hillshade;
     }
 
-    std::vector<size_t> RxGamingRxUnit::getRawClumps(rxtools::TaoList taos) const {
-        lapis::lico::GraphLico g{ lapis::Alignment((lapis::Extent)unitMask, 1, 1) };
+    lapis::Alignment RxGamingRxUnit::clump_alignment() const {
+        // LICO compares adjacent bins, so each bin must be at least as wide as the largest crown.
+        auto binSize = std::max(unitMask.xres(), unitMask.yres());
+        for (size_t i = 0; i < taos.size(); ++i) {
+            binSize = std::max(binSize, 2 * taos.radius(i));
+        }
+        return lapis::Alignment(unitMask, unitMask.xmin(), unitMask.ymin(), binSize, binSize);
+    }
+
+    std::vector<size_t> RxGamingRxUnit::getRawClumps(const rxtools::TaoList& taos) const {
+        lapis::lico::GraphLico g{ clump_alignment() };
         for (size_t i = 0; i < taos.size(); ++i) {
             g.addTAO(taos.node(i), lapis::lico::NodeStatus::on);
         }

@@ -441,11 +441,64 @@ class TestProjectSettingsActivity(unittest.TestCase):
             target_folder = Path(tmpdir) / "new-project-folder"
             activity.auto_save_checkbox.setChecked(True)
             activity.auto_save_line_edit.set_text(str(target_folder))
-            activity.start_clicked()
-            self._wait_until(lambda: len(launched) == 1)
+            with patch.object(
+                qt_widgets.QMessageBox, "question", return_value=qt_widgets.QMessageBox.StandardButton.No
+            ) as question:
+                activity.start_clicked()
+                self._wait_until(lambda: len(launched) == 1)
+                question.assert_not_called()
 
             args, _kwargs = launched[0]
             self.assertEqual(str(target_folder), args[2]["ProjectSnapshotPath"])
+
+    def test_autosave_confirms_overwrite_for_project_or_settings_only(self) -> None:
+        class FakeProjectArea:
+            pass
+
+        projectsettingsactivity_module.ProjectArea = FakeProjectArea
+        buttons = qt_widgets.QMessageBox.StandardButton
+        for filename in ("project.json", "settings.json"):
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as tmpdir:
+                created_handles = self._install_fake_build_api(
+                    [
+                        self.FakeBuildHandle(
+                            [self.FakeBuildSnapshot(message="finished", status="succeeded")],
+                            result=FakeProjectArea(),
+                        )
+                    ]
+                )
+                activity = self._make_activity(Path(tmpdir))
+                self.addCleanup(activity.window.close)
+                target_folder = Path(tmpdir) / "existing-save"
+                target_folder.mkdir()
+                existing_path = target_folder / filename
+                existing_path.write_text("{}", encoding="utf-8")
+                activity.auto_save_checkbox.setChecked(True)
+                activity.auto_save_line_edit.set_text(str(target_folder))
+
+                with (
+                    patch.object(qt_widgets.QMessageBox, "question", side_effect=[buttons.No, buttons.Yes]) as question,
+                    patch.object(activity_module.Activity, "start_activity") as launch,
+                ):
+                    activity.start_clicked()
+
+                    question.assert_called_once()
+                    self.assertIn(str(target_folder), question.call_args.args[2])
+                    self.assertEqual(buttons.No, question.call_args.args[-1])
+                    self.assertEqual([], created_handles)
+                    self.assertEqual("{}", existing_path.read_text(encoding="utf-8"))
+                    self.assertTrue(activity.start_button.isEnabled())
+                    launch.assert_not_called()
+
+                    activity.start_clicked()
+                    activity.auto_save_line_edit.set_text(str(Path(tmpdir) / "different-folder"))
+                    self._wait_until(lambda: launch.called)
+
+                    self.assertEqual(2, question.call_count)
+                    launch.assert_called_once()
+                    saved_state = launch.call_args.args[2]
+                    self.assertEqual(str(target_folder), saved_state["ProjectSnapshotPath"])
+                    self.assertEqual(str(target_folder), saved_state["ProjectSettingsForm"]["auto_save_path"])
 
     def test_autosave_rejects_missing_parent_folder(self) -> None:
         errors = []

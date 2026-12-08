@@ -21,20 +21,12 @@ namespace rxgaming {
         TreatmentEngine() : treater() {};
 
         inline void do_treatment(RxGamingRxUnit& unit, double dbhMin, double dbhMax) {
-            try {
-                auto trt =  treater.doTreatment(unit, dbhMin, dbhMax, 10, false, "");
-                unit.treatedTaos = std::get<0>(trt);
-                unit.cutTaos = std::get<1>(trt);
-                unit.result = std::get<2>(trt);
-                unit.treatedStructure = rxtools::StructureSummary(
-                    unit.treatedTaos,
-                    lapis::Alignment((lapis::Extent)unit.unitMask, 1, 1),
-                    unit.areaHa);
-            }
-            catch (std::exception& e) {
-                std::cout << e.what();
-                std::abort();
-            }
+            auto [retainedTrees, cutTrees, result] = treater.doTreatment(unit, dbhMin, dbhMax, 10, false, "");
+            auto summary = rxtools::StructureSummary(retainedTrees, unit.clump_alignment(), unit.areaHa);
+            unit.treatedTaos = std::move(retainedTrees);
+            unit.cutTaos = std::move(cutTrees);
+            unit.treatedStructure = std::move(summary);
+            unit.result = result;
         }
     private:
         rxtools::Treatment treater;

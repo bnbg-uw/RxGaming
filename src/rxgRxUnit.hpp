@@ -64,6 +64,7 @@ namespace rxgaming {
         void write_clumpmap_raster(const std::string& outputPath, bool treated) const;
 
         std::vector<rxtools::StructureSummary> get_simulated_structures(double bbDbh) const;
+        lapis::Alignment clump_alignment() const;
         void refresh_derived_state();
 
     private:
@@ -91,7 +92,7 @@ namespace rxgaming {
 
         py::array_t<double> taolist_to_numpy(rxtools::TaoList taos) const;
         lapis::Raster<double> computeHillshade(const lapis::Raster<double>& chm, double az = 315, double elev = 45);
-        std::vector<size_t> getRawClumps(rxtools::TaoList taos) const;
+        std::vector<size_t> getRawClumps(const rxtools::TaoList& taos) const;
         lapis::Raster<double> getTreatChmRaster() const;
         lapis::Raster<int> getClumpMapRaster(rxtools::TaoList taos, const lapis::Raster<int>& sourceBasin) const;
         lapis::Raster<int> getTreatBasin() const;

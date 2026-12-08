@@ -481,20 +481,16 @@ namespace rxgaming {
             rxtools::TaoList trees(canopy.crs());
             const auto xyUnits = *canopy.crs().getXYLinearUnits();
             const double cellArea = xyUnits.convertOneToSI(canopy.xres()) * xyUnits.convertOneToSI(canopy.yres());
-            double clumpBinSize = canopy.xres();
             for (size_t i = 0; i < treetops.size(); ++i) {
                 const auto seed = treetops[i];
                 const auto height = canopy[seed].value();
                 const auto area = cellArea * static_cast<double>(crownSizes[i]);
                 const auto radius = xyUnits.convertOneFromSI(std::sqrt(area / std::numbers::pi));
-                clumpBinSize = std::max(clumpBinSize, 2 * radius);
                 trees.addTao({canopy.xFromCellUnsafe(seed), canopy.yFromCellUnsafe(seed)}, height, radius, area,
                     dbhModel.predict(height, meter, centimeter));
             }
             RxGamingRxUnit unit(name, std::move(mask), std::move(canopy), std::move(basins), std::move(trees));
-            // LICO compares adjacent bins. Use bins at least as wide as the largest crown diameter.
-            const Alignment clumpAlignment(unit.unitMask, unit.unitMask.xmin(), unit.unitMask.ymin(), clumpBinSize, clumpBinSize);
-            unit.currentStructure = rxtools::StructureSummary(unit.taos, clumpAlignment, unit.areaHa);
+            unit.currentStructure = rxtools::StructureSummary(unit.taos, unit.clump_alignment(), unit.areaHa);
             unit.targetStructure = unit.currentStructure;
             unit.treatedStructure = unit.currentStructure;
             return unit;

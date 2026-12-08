@@ -55,7 +55,8 @@ class UnitListModel(QAbstractListModel):
         return None
 
     def refresh(self) -> None:
-        self.layoutChanged.emit()
+        if self._rx_units:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self._rx_units) - 1, 0))
 
 
 class UnitFilterProxyModel(QSortFilterProxyModel):

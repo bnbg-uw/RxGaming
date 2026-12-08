@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 import importlib.util
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -140,11 +141,19 @@ class TestSidebarUnits(unittest.TestCase):
 
         sidebar.unit_search.setText("east")
         self.app.processEvents()
+        sidebar.unit_list_view.setCurrentIndex(sidebar.filtered_model.index(0, 0))
+        layout_changed = Mock()
+        data_changed = Mock()
+        sidebar.model.layoutChanged.connect(layout_changed)
+        sidebar.model.dataChanged.connect(data_changed)
         sidebar.model.refresh()
         self.app.processEvents()
 
         self.assertEqual("east", sidebar.unit_search.text())
         self.assertEqual(1, sidebar.filtered_model.rowCount())
+        self.assertEqual("East Basin", sidebar.unit_list_view.currentIndex().data())
+        layout_changed.assert_not_called()
+        data_changed.assert_called_once()
         self.assertEqual("East Basin", sidebar.filtered_model.index(0, 0).data())
 
     def test_filtered_selection_updates_selected_source_index(self) -> None:
@@ -189,6 +198,29 @@ class TestSidebarUnits(unittest.TestCase):
         current = coordinator.sidebar.unit_list_view.currentIndex()
         self.assertTrue(current.isValid())
         self.assertEqual("South Slope", current.data())
+
+    def test_failed_treatment_restores_current_view_and_shows_error(self) -> None:
+        unit = FakeUnit("North Ridge")
+        coordinator = self._make_selection_coordinator([unit])
+        coordinator._treated_unit_ids = set()
+        coordinator.treatment_engine = Mock()
+        coordinator.treatment_engine.do_treatment.side_effect = RuntimeError("Treatment calculation failed")
+        coordinator.refresh_all = Mock()
+        coordinator._notify_state_changed = Mock()
+        button = coordinator.sidebar.stand_controls.show_treatment_button
+        button.toggled.connect(coordinator._on_show_treatment_toggled)
+
+        with patch("gaming_ui.stand.QMessageBox.warning") as warning:
+            button.click()
+
+        self.assertFalse(button.isChecked())
+        self.assertEqual("Show Treatment", button.text())
+        self.assertFalse(coordinator.state.show_treatment)
+        self.assertEqual(set(), coordinator._treated_unit_ids)
+        coordinator.treatment_engine.do_treatment.assert_called_once_with(unit, 0.0, 76.2)
+        coordinator.refresh_all.assert_not_called()
+        coordinator._notify_state_changed.assert_not_called()
+        warning.assert_called_once_with(coordinator, "Treatment failed", "North Ridge\n\nTreatment calculation failed")
 
     def _make_selection_coordinator(self, rx_units: list[FakeUnit]) -> StandViewCoordinator:
         coordinator = StandViewCoordinator.__new__(StandViewCoordinator)

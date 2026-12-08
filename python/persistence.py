@@ -128,6 +128,13 @@ def _normalize_project_root(path: str | Path) -> Path:
     return candidate
 
 
+def project_root_has_existing_save(project_root: Path) -> bool:
+    return any(
+        (project_root / filename).exists()
+        for filename in (PROJECT_MANIFEST_NAME, SETTINGS_FILE_NAME, SESSION_FILE_NAME, PROJECTAREA_FILE_NAME)
+    )
+
+
 def write_project_settings_file(path: str | Path, form_state: Mapping[str, Any], *, app_version: str) -> Path:
     settings_path = Path(path)
     payload = {

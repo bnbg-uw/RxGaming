@@ -21,7 +21,11 @@ from gaming_export import (
     export_treelist,
 )
 from gaming_ui.tabs import GamingTabs
-from persistence import ProjectSnapshotSessionPersistence, serialize_project_settings
+from persistence import (
+    ProjectSnapshotSessionPersistence,
+    project_root_has_existing_save,
+    serialize_project_settings,
+)
 from rxgaming_core import ProjectArea, ProjectSettings
 from widgets import QMainWindowRx
 
@@ -95,7 +99,7 @@ class GamingActivity(Activity):
             return
 
         selected_root = Path(selected_path)
-        if self._project_root_has_existing_save(selected_root) and not self._confirm_overwrite_project(selected_root):
+        if project_root_has_existing_save(selected_root) and not self._confirm_overwrite_project(selected_root):
             return
         self.project_snapshot_path = str(selected_root)
         self._persistence = self._build_persistence()
@@ -240,16 +244,6 @@ class GamingActivity(Activity):
         if save_path:
             return Path(save_path)
         return Path.cwd()
-
-    @staticmethod
-    def _project_root_has_existing_save(project_root: Path) -> bool:
-        canonical_files = (
-            project_root / "project.json",
-            project_root / "settings.json",
-            project_root / "session.json",
-            project_root / "projectarea.h5",
-        )
-        return any(path.exists() for path in canonical_files)
 
     def _confirm_overwrite_project(self, project_root: Path) -> bool:
         result = QMessageBox.question(
