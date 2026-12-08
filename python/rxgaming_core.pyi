@@ -13,6 +13,7 @@ IntArray = npt.NDArray[np.integer]
 
 def set_proj_db_path(path: str) -> None: ...
 def set_seed(seed: int) -> None: ...
+def inspect_lidar_source(path: str, check_vertical_units: bool = False) -> tuple[str, str]: ...
 def start_project_area_build(ps: ProjectSettings) -> ProjectAreaBuildHandle: ...
 def poll_project_area_build(handle: ProjectAreaBuildHandle) -> ProjectAreaBuildSnapshot: ...
 def finish_project_area_build(handle: ProjectAreaBuildHandle) -> ProjectArea: ...
@@ -70,6 +71,8 @@ class ProjectSettings:
     unitName: str
     savePath: str
     nThread: int
+    lidarVerticalUnits: str
+    lidarDemPath: str
 
     def __init__(
         self,
@@ -82,6 +85,8 @@ class ProjectSettings:
         unitName: str,
         savePath: str,
         nThread: int,
+        lidarVerticalUnits: str = "",
+        lidarDemPath: str = "",
     ) -> None: ...
 
 

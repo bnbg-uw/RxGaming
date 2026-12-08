@@ -26,6 +26,8 @@ namespace rxgaming {
         std::string unitName;
         std::string savePath;
         int nThread;
+        std::string lidarVerticalUnits;
+        std::string lidarDemPath;
     };
 
 } // namespace rxgaming

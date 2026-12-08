@@ -21,8 +21,10 @@ from typing import Any
 from PySide6.QtCore import QTimer, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLineEdit,
     QMessageBox,
     QPushButton,
@@ -38,12 +40,14 @@ from rxgaming_core import (
     ProjectArea,
     ProjectSettings,
     finish_project_area_build,
+    inspect_lidar_source,
     poll_project_area_build,
     start_project_area_build,
 )
 from widgets import QFileSelectionLineEdit
 
 PROGRESS_POLL_INTERVAL_MS = 100
+VERTICAL_UNITS = (("Metres", "m"), ("International feet", "ft"), ("US survey feet", "us-ft"))
 
 
 class ProjectSettingsActivity(Activity):
@@ -66,7 +70,18 @@ class ProjectSettingsActivity(Activity):
         self.prj_name_edit = QLineEdit()
         self.unit_poly_path_edit = QFileSelectionLineEdit(filter="ESRI Shapefile (*.shp)")
         self.reference_data_path_edit = QFileSelectionLineEdit(filter="Comma-separated values (*.csv)")
-        self.lidar_data_path_edit = QFileSelectionLineEdit(file_type=QFileSelectionLineEdit.FileType.Directory)
+        self.lidar_data_path_edit = QFileSelectionLineEdit(
+            caption="Choose lidar data",
+            file_type=QFileSelectionLineEdit.FileType.FileOrDirectory,
+            filter="LAS/LAZ point clouds (*.las *.laz *.LAS *.LAZ)",
+        )
+        self.lidar_vertical_units_edit = QComboBox()
+        self.lidar_vertical_units_edit.addItem("Auto (embedded units)", "")
+        for label, value in VERTICAL_UNITS:
+            self.lidar_vertical_units_edit.addItem(label, value)
+        self.lidar_vertical_units_edit.setToolTip("Used for point clouds without embedded vertical units.")
+        self.lidar_dem_path_edit = QFileSelectionLineEdit(caption="Choose a ground elevation raster")
+        self.lidar_dem_path_edit.line_edit.setPlaceholderText("Derive terrain from ground points")
         self.unit_name_edit = QLineEdit()
         self.threads_edit = QSpinBox()
         self.threads_edit.setMinimum(1)
@@ -80,7 +95,11 @@ class ProjectSettingsActivity(Activity):
         form_layout = QFormLayout()
         form_layout.addRow("Project name", self.prj_name_edit)
         form_layout.addRow("Treatment unit polygon shapefile", self.unit_poly_path_edit)
-        form_layout.addRow("Lidar data root folder", self.lidar_data_path_edit)
+        form_layout.addRow("Lidar data file or folder", self.lidar_data_path_edit)
+        form_layout.addRow("Vertical units (optional)", self.lidar_vertical_units_edit)
+        form_layout.addRow("Ground DEM (optional)", self.lidar_dem_path_edit)
+        self._form_layout = form_layout
+        self._show_raw_lidar_options(False)
         form_layout.addRow("Reference data table (optional)", self.reference_data_path_edit)
         form_layout.addRow("Unit name field (optional)", self.unit_name_edit)
         form_layout.addRow("Number of threads to process on:", self.threads_edit)
@@ -110,6 +129,12 @@ class ProjectSettingsActivity(Activity):
         self.start_button.clicked.connect(self.start_clicked)
         self.save_button.clicked.connect(self.save_clicked)
         self.save_as_button.clicked.connect(self.save_as_clicked)
+        self._lidar_source_timer = QTimer(self.window)
+        self._lidar_source_timer.setSingleShot(True)
+        self._lidar_source_timer.setInterval(250)
+        self._lidar_source_timer.timeout.connect(self._refresh_lidar_source)
+        self.lidar_data_path_edit.line_edit.textChanged.connect(lambda: self._lidar_source_timer.start())
+        self.lidar_data_path_edit.line_edit.editingFinished.connect(self._refresh_lidar_source)
 
         form_state = saved_state.get("ProjectSettingsForm")
         if isinstance(form_state, dict):
@@ -130,7 +155,8 @@ class ProjectSettingsActivity(Activity):
         auto_save_text = self.auto_save_line_edit.text().strip()
         auto_save_path = Path(auto_save_text) if self.auto_save_checkbox.isChecked() else None
         unit_poly_path = Path(self.unit_poly_path_edit.text())
-        lidar_data_path = Path(self.lidar_data_path_edit.text())
+        lidar_text = self.lidar_data_path_edit.text().strip()
+        lidar_data_path = Path(lidar_text)
         reference_text = self.reference_data_path_edit.text()
         reference_data_path = Path(reference_text) if reference_text else None
 
@@ -149,15 +175,38 @@ class ProjectSettingsActivity(Activity):
             self.notify_exception("The unit polygon expected file type is shapefile. Enter a valid file before continuing.")
             return
 
-        if not lidar_data_path.exists():
+        if not lidar_text or not lidar_data_path.exists():
             self.notify_exception("The lidar dataset path provided does not exist. Enter a valid file path before continuing.")
             return
-        if not lidar_data_path.is_dir():
-            self.notify_exception("The lidar dataset is expected to be a folder. Enter a valid folder before continuing.")
-            return
-
         if reference_data_path is not None and reference_data_path.suffix.lower() != ".csv":
             self.notify_exception("The reference dataset expected file type is csv. Enter a valid csv before continuing.")
+            return
+
+        try:
+            vertical_units = self.lidar_vertical_units_edit.currentData()
+            source, missing_units_file = inspect_lidar_source(str(lidar_data_path), not vertical_units)
+            self._show_raw_lidar_options(source == "raw")
+            if not source:
+                raise ValueError("Choose a processed lidar folder, a LAS/LAZ file, or a folder of LAS/LAZ tiles.")
+            dem_path = ""
+            if source == "raw":
+                dem_path = self.lidar_dem_path_edit.text().strip()
+                if dem_path and not Path(dem_path).is_file():
+                    raise ValueError("The ground DEM must be an existing raster file.")
+                if missing_units_file:
+                    selected, accepted = QInputDialog.getItem(
+                        self.window, "Vertical units",
+                        f"{Path(missing_units_file).name} has no embedded vertical units. Choose the units for files that omit them.",
+                        [label for label, _ in VERTICAL_UNITS], 0, False,
+                    )
+                    if not accepted:
+                        return
+                    vertical_units = dict(VERTICAL_UNITS)[selected]
+                    self.lidar_vertical_units_edit.setCurrentIndex(self.lidar_vertical_units_edit.findData(vertical_units))
+            else:
+                vertical_units = ""
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.notify_exception(str(exc))
             return
 
         self.text_output.clear()
@@ -175,6 +224,8 @@ class ProjectSettingsActivity(Activity):
             self.unit_name_edit.text(),
             self.auto_save_line_edit.text() if self.auto_save_checkbox.isChecked() else "",
             self.threads_edit.value(),
+            vertical_units,
+            dem_path,
         )
         try:
             self.worker.start()
@@ -328,6 +379,7 @@ class ProjectSettingsActivity(Activity):
 
     def _on_window_close(self, window: Any) -> None:
         self._closed = True
+        self._lidar_source_timer.stop()
         self._stop_progress_timer()
         self._dispose_worker()
         super()._on_window_close(window)
@@ -363,6 +415,8 @@ class ProjectSettingsActivity(Activity):
             unit_poly_path=self.unit_poly_path_edit.text(),
             reference_data_path=self.reference_data_path_edit.text(),
             lidar_data_path=self.lidar_data_path_edit.text(),
+            lidar_vertical_units=self.lidar_vertical_units_edit.currentData(),
+            lidar_dem_path=self.lidar_dem_path_edit.text(),
             unit_name=self.unit_name_edit.text(),
             threads=self.threads_edit.value(),
             auto_save_enabled=self.auto_save_checkbox.isChecked(),
@@ -374,10 +428,27 @@ class ProjectSettingsActivity(Activity):
         self.unit_poly_path_edit.set_text(str(form_state.get("unit_poly_path", "")))
         self.reference_data_path_edit.set_text(str(form_state.get("reference_data_path", "")))
         self.lidar_data_path_edit.set_text(str(form_state.get("lidar_data_path", "")))
+        units = self.lidar_vertical_units_edit.findData(form_state.get("lidar_vertical_units", ""))
+        self.lidar_vertical_units_edit.setCurrentIndex(max(0, units))
+        self.lidar_dem_path_edit.set_text(str(form_state.get("lidar_dem_path", "")))
+        self._refresh_lidar_source()
         self.unit_name_edit.setText(str(form_state.get("unit_name", "")))
         self.threads_edit.setValue(int(form_state.get("threads", 1)))
         self.auto_save_checkbox.setChecked(bool(form_state.get("auto_save_enabled", False)))
         self.auto_save_line_edit.set_text(str(form_state.get("auto_save_path", "")))
+
+    def _show_raw_lidar_options(self, visible: bool) -> None:
+        for field in (self.lidar_vertical_units_edit, self.lidar_dem_path_edit):
+            self._form_layout.setRowVisible(field, visible)
+
+    def _refresh_lidar_source(self) -> None:
+        self._lidar_source_timer.stop()
+        path = self.lidar_data_path_edit.text().strip()
+        try:
+            source, _ = inspect_lidar_source(path) if path else ("", "")
+        except (OSError, RuntimeError, ValueError):
+            source = ""
+        self._show_raw_lidar_options(source == "raw")
 
     def _default_settings_path(self) -> Path:
         if self.save_file_location:
@@ -397,6 +468,8 @@ class ProjectBuildWorker:
         unit_name: str,
         save_path: str,
         threads: int,
+        lidar_vertical_units: str = "",
+        lidar_dem_path: str = "",
     ):
         self.prj_name = prj_name
         self.unit = unit
@@ -407,6 +480,8 @@ class ProjectBuildWorker:
         self.unit_name = unit_name
         self.save_path = save_path
         self.threads = threads
+        self.lidar_vertical_units = lidar_vertical_units
+        self.lidar_dem_path = lidar_dem_path
         self.handle = None
         self.project_settings: ProjectSettings | None = None
 
@@ -421,6 +496,8 @@ class ProjectBuildWorker:
             self.unit_name,
             self.save_path,
             self.threads,
+            self.lidar_vertical_units,
+            self.lidar_dem_path,
         )
         self.handle = start_project_area_build(self.project_settings)
 

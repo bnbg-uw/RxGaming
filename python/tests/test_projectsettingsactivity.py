@@ -8,6 +8,7 @@ import json
 import types
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -62,6 +63,10 @@ class TestProjectSettingsActivity(unittest.TestCase):
         self.original_start_project_area_build = projectsettingsactivity_module.start_project_area_build
         self.original_poll_project_area_build = projectsettingsactivity_module.poll_project_area_build
         self.original_finish_project_area_build = projectsettingsactivity_module.finish_project_area_build
+        self.original_inspect_lidar_source = projectsettingsactivity_module.inspect_lidar_source
+        projectsettingsactivity_module.inspect_lidar_source = lambda path, check=False: (
+            ("processed", "") if Path(path).is_dir() else ("", "")
+        )
         self.original_start_activity = activity_module.Activity.start_activity
         self.original_notify_exception = projectsettingsactivity_module.ProjectSettingsActivity.notify_exception
         self.original_notify_save_success = projectsettingsactivity_module.ProjectSettingsActivity.notify_save_success
@@ -74,6 +79,7 @@ class TestProjectSettingsActivity(unittest.TestCase):
         projectsettingsactivity_module.start_project_area_build = self.original_start_project_area_build
         projectsettingsactivity_module.poll_project_area_build = self.original_poll_project_area_build
         projectsettingsactivity_module.finish_project_area_build = self.original_finish_project_area_build
+        projectsettingsactivity_module.inspect_lidar_source = self.original_inspect_lidar_source
         activity_module.Activity.start_activity = self.original_start_activity
         projectsettingsactivity_module.ProjectSettingsActivity.notify_exception = self.original_notify_exception
         projectsettingsactivity_module.ProjectSettingsActivity.notify_save_success = self.original_notify_save_success
@@ -457,6 +463,75 @@ class TestProjectSettingsActivity(unittest.TestCase):
                 ["The parent folder for the project folder does not exist. Enter a valid folder path before continuing."],
                 errors,
             )
+
+    def test_optional_rows_follow_the_lidar_source_selected_by_file_or_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            activity = self._make_activity(root)
+            cloud = root / "canopy.LAZ"
+            tiles = root / "tiles"
+            processed = root / "lidar"
+            cloud.touch()
+            tiles.mkdir()
+            with patch.object(projectsettingsactivity_module, "inspect_lidar_source", side_effect=lambda path, check=False: (
+                ("raw", "") if Path(path) in (cloud, tiles) else ("processed", "")
+            )):
+                with patch.object(qt_widgets.QFileDialog, "getOpenFileName", return_value=(str(cloud), "")):
+                    activity.lidar_data_path_edit.button.menu().actions()[0].trigger()
+                activity._refresh_lidar_source()
+                self.assertEqual(str(cloud), activity.lidar_data_path_edit.text())
+                self.assertFalse(activity.lidar_vertical_units_edit.isHidden())
+                self.assertFalse(activity.lidar_dem_path_edit.isHidden())
+
+                for folder in (tiles, processed):
+                    with patch.object(qt_widgets.QFileDialog, "getExistingDirectory", return_value=str(folder)):
+                        activity.lidar_data_path_edit.button.menu().actions()[1].trigger()
+                    activity._refresh_lidar_source()
+                    self.assertEqual(str(folder), activity.lidar_data_path_edit.text())
+                    self.assertEqual(folder == processed, activity.lidar_dem_path_edit.isHidden())
+            activity.window.close()
+
+    def test_raw_lidar_auto_prompts_only_for_missing_vertical_units(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            activity = self._make_activity(root)
+            cloud = root / "canopy.las"
+            cloud.touch()
+            activity.lidar_data_path_edit.set_text(str(cloud))
+            with (
+                patch.object(projectsettingsactivity_module, "inspect_lidar_source", side_effect=lambda path, check=False: (
+                    "raw", path if check else ""
+                )),
+                patch.object(qt_widgets.QInputDialog, "getItem", side_effect=[("", False), ("US survey feet", True)]) as prompt,
+                patch.object(projectsettingsactivity_module, "start_project_area_build") as build,
+            ):
+                activity.start_clicked()
+                build.assert_not_called()
+                activity.start_clicked()
+                settings = build.call_args.args[0]
+                self.assertEqual("us-ft", settings.lidarVerticalUnits)
+                self.assertEqual("", settings.lidarDemPath)
+                self.assertEqual(2, prompt.call_count)
+                self.assertEqual("us-ft", activity.save()["ProjectSettingsForm"]["lidar_vertical_units"])
+            activity.window.close()
+
+    def test_raw_lidar_rejects_missing_dem_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            activity = self._make_activity(root)
+            cloud = root / "canopy.las"
+            cloud.touch()
+            activity.lidar_data_path_edit.set_text(str(cloud))
+            activity.lidar_dem_path_edit.set_text(str(root / "missing.tif"))
+            with (
+                patch.object(projectsettingsactivity_module, "inspect_lidar_source", return_value=("raw", "")),
+                patch.object(activity, "notify_exception") as notify,
+                patch.object(projectsettingsactivity_module, "start_project_area_build") as build,
+            ):
+                activity.start_clicked()
+                notify.assert_called_once_with("The ground DEM must be an existing raster file.")
+                build.assert_not_called()
+            activity.window.close()
 
     def _make_activity(self, tmpdir: Path) -> projectsettingsactivity_module.ProjectSettingsActivity:
         unit_path = tmpdir / "units.shp"

@@ -9,6 +9,7 @@
 #include <utility>
 #include "projectSettings.hpp"
 #include "rxgProjectArea.hpp"
+#include "rxgRawLidar.hpp"
 #include "rxgSnapshot.hpp"
 #include "rxgTreatmentEngine.hpp"
 
@@ -165,6 +166,8 @@ namespace {
 PYBIND11_MODULE(rxgaming_core, m) {
     m.def("set_proj_db_path", &rxgaming::set_proj_db_path, "Set the PROJ data directory path");
     m.def("set_seed", &rxgaming::set_seed, "Set the random seed");
+    m.def("inspect_lidar_source", &rxgaming::inspect_lidar_source, py::arg("path"),
+        py::arg("check_vertical_units") = false, py::call_guard<py::gil_scoped_release>());
     m.def("start_project_area_build", &start_project_area_build, py::arg("ps"), "Start a ProjectArea build in the background.");
     m.def("poll_project_area_build", &poll_project_area_build, py::arg("handle"), "Poll the latest ProjectArea build progress.");
     m.def("finish_project_area_build", &finish_project_area_build, py::arg("handle"), "Finalize a completed ProjectArea build.");
@@ -221,9 +224,10 @@ PYBIND11_MODULE(rxgaming_core, m) {
 
     py::class_<rxgaming::ProjectSettings>(m, "ProjectSettings")
         .def(py::init<std::string, std::string, std::string, std::string,
-             std::string, std::string, std::string, std::string, int>(),
+             std::string, std::string, std::string, std::string, int, std::string, std::string>(),
              py::arg("name"), py::arg("unitPolyPath"), py::arg("refDataPath"), py::arg("mcsPropPath"), py::arg("fiaPath"),
-             py::arg("lidarPath"), py::arg("unitName"), py::arg("savePath"),py::arg("nThread"))
+             py::arg("lidarPath"), py::arg("unitName"), py::arg("savePath"), py::arg("nThread"),
+             py::arg("lidarVerticalUnits") = "", py::arg("lidarDemPath") = "")
         .def_readonly("name", &rxgaming::ProjectSettings::name)
         .def_readonly("unitPolyPath", &rxgaming::ProjectSettings::unitPolyPath)
         .def_readonly("refDataPath", &rxgaming::ProjectSettings::refDataPath)
@@ -232,7 +236,9 @@ PYBIND11_MODULE(rxgaming_core, m) {
         .def_readonly("lidarPath", &rxgaming::ProjectSettings::lidarPath)
         .def_readonly("unitName", &rxgaming::ProjectSettings::unitName)
         .def_readonly("savePath", &rxgaming::ProjectSettings::savePath)
-        .def_readonly("nThread", &rxgaming::ProjectSettings::nThread);
+        .def_readonly("nThread", &rxgaming::ProjectSettings::nThread)
+        .def_readonly("lidarVerticalUnits", &rxgaming::ProjectSettings::lidarVerticalUnits)
+        .def_readonly("lidarDemPath", &rxgaming::ProjectSettings::lidarDemPath);
     
     py::class_<rxgaming::RxGamingRxUnit>(m, "RxUnit")
         .def_readonly("name", &rxgaming::RxGamingRxUnit::name)

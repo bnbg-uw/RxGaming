@@ -27,6 +27,8 @@ class FakeProjectSettings:
         unitName: str,
         savePath: str,
         nThread: int,
+        lidarVerticalUnits: str = "",
+        lidarDemPath: str = "",
     ) -> None:
         self.name = name
         self.unitPolyPath = unitPolyPath
@@ -37,6 +39,8 @@ class FakeProjectSettings:
         self.unitName = unitName
         self.savePath = savePath
         self.nThread = nThread
+        self.lidarVerticalUnits = lidarVerticalUnits
+        self.lidarDemPath = lidarDemPath
 
 
 class TestPersistence(unittest.TestCase):
@@ -56,7 +60,9 @@ class TestPersistence(unittest.TestCase):
             project_name="Demo",
             unit_poly_path="units.shp",
             reference_data_path="reference.csv",
-            lidar_data_path="lidar",
+            lidar_data_path="trees.LAZ",
+            lidar_vertical_units="us-ft",
+            lidar_dem_path="ground.tif",
             unit_name="NAME",
             threads=4,
             auto_save_enabled=True,
@@ -70,6 +76,21 @@ class TestPersistence(unittest.TestCase):
             loaded = persistence.read_project_settings_file(path)
             self.assertEqual(path, loaded.settings_path)
             self.assertEqual(form_state, loaded.form_state)
+
+    def test_lidar_options_round_trip_and_default_for_old_project_settings(self) -> None:
+        settings = FakeProjectSettings(
+            "Raw", "units.shp", "", "props.csv", "fia", "tiles", "NAME", "", 4, "ft", "ground.tif",
+        )
+        payload = persistence.serialize_project_settings(settings)
+        loaded = persistence.deserialize_project_settings(payload)
+        self.assertEqual("ft", loaded.lidarVerticalUnits)
+        self.assertEqual("ground.tif", loaded.lidarDemPath)
+
+        del payload["lidarVerticalUnits"]
+        del payload["lidarDemPath"]
+        legacy = persistence.deserialize_project_settings(payload)
+        self.assertEqual("", legacy.lidarVerticalUnits)
+        self.assertEqual("", legacy.lidarDemPath)
 
     def test_project_snapshot_round_trip_uses_native_payload(self) -> None:
         saved_native_payloads: list[tuple[object, Path]] = []

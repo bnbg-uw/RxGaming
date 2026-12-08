@@ -6,6 +6,9 @@ import types
 
 
 class StubProjectSettings:
+    lidarVerticalUnits = ""
+    lidarDemPath = ""
+
     def __init__(self, *args: object, **kwargs: object) -> None:
         fields = [
             "name",
@@ -17,6 +20,8 @@ class StubProjectSettings:
             "unitName",
             "savePath",
             "nThread",
+            "lidarVerticalUnits",
+            "lidarDemPath",
         ]
         for field, value in zip(fields, args):
             setattr(self, field, value)
@@ -62,4 +67,5 @@ def ensure_rxgaming_core_test_module() -> types.ModuleType:
     module.load_project_area = getattr(module, "load_project_area", lambda path: StubProjectArea())
     module.save_project_area = getattr(module, "save_project_area", lambda project_area, path: Path(path).write_bytes(b"stub"))
     module.set_proj_db_path = getattr(module, "set_proj_db_path", lambda path: None)
+    module.inspect_lidar_source = getattr(module, "inspect_lidar_source", lambda path, check_vertical_units=False: ("", ""))
     return module

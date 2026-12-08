@@ -21,7 +21,7 @@ from gaming_export import (
     export_treelist,
 )
 from gaming_ui.tabs import GamingTabs
-from persistence import ProjectSnapshotSessionPersistence
+from persistence import ProjectSnapshotSessionPersistence, serialize_project_settings
 from rxgaming_core import ProjectArea, ProjectSettings
 from widgets import QMainWindowRx
 
@@ -204,17 +204,7 @@ class GamingActivity(Activity):
 
     @staticmethod
     def _serialize_project_settings(project_settings: ProjectSettings) -> dict[str, Any]:
-        return {
-            "name": project_settings.name,
-            "unitPolyPath": project_settings.unitPolyPath,
-            "refDataPath": project_settings.refDataPath,
-            "mcsPropPath": project_settings.mcsPropPath,
-            "fiaPath": project_settings.fiaPath,
-            "lidarPath": project_settings.lidarPath,
-            "unitName": project_settings.unitName,
-            "savePath": project_settings.savePath,
-            "nThread": project_settings.nThread,
-        }
+        return serialize_project_settings(project_settings)
 
     @classmethod
     def _load_project_settings(cls, saved_state: dict[str, Any]) -> ProjectSettings:

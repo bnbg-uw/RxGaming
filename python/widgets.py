@@ -22,7 +22,7 @@ from typing import Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QLineEdit, QPushButton, QFileDialog, QSlider, QMainWindow, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QLineEdit, QPushButton, QFileDialog, QSlider, QMainWindow, QLabel, QMenu, QVBoxLayout
 
 
 WindowCloseCallback = Callable[["QWindow"], None]
@@ -39,6 +39,8 @@ class QFileSelectionLineEdit(QWidget):
         """Open a file."""
         Directory = auto()
         """Open a directory."""
+        FileOrDirectory = auto()
+        """Choose between the file and directory dialogs."""
     
     def __init__(
         self,
@@ -67,19 +69,26 @@ class QFileSelectionLineEdit(QWidget):
         self.main_layout.addWidget(self.button)
         self.setLayout(self.main_layout)
         
-        self.button.clicked.connect(self._on_browse)
-    
-    def _on_browse(self, checked: bool = False) -> None:
-        # TODO: start from last place ended up
-        if self.file_type is self.FileType.File:
-            if self.new_file:
-                file_path = QFileDialog.getSaveFileName(self, self.caption, "", self.filter)[0]
-            else:
-                file_path = QFileDialog.getOpenFileName(self, self.caption, "", self.filter)[0]
+        if self.file_type is self.FileType.FileOrDirectory:
+            menu = QMenu(self.button)
+            menu.addAction("Choose file…", self._browse_file)
+            menu.addAction("Choose folder…", self._browse_directory)
+            self.button.setMenu(menu)
+        elif self.file_type is self.FileType.File:
+            self.button.clicked.connect(self._browse_file)
         else:
-            file_path = QFileDialog.getExistingDirectory(self, self.caption, "")
-        if file_path != "":
+            self.button.clicked.connect(self._browse_directory)
+
+    def _browse_file(self) -> None:
+        dialog = QFileDialog.getSaveFileName if self.new_file else QFileDialog.getOpenFileName
+        file_path, _ = dialog(self, self.caption, "", self.filter)
+        if file_path:
             self.line_edit.setText(file_path)
+
+    def _browse_directory(self) -> None:
+        directory = QFileDialog.getExistingDirectory(self, self.caption, "")
+        if directory:
+            self.line_edit.setText(directory)
     
     def text(self) -> str:
         """Get text from the line edit."""

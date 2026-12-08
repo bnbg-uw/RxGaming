@@ -48,12 +48,16 @@ def build_form_state(
     threads: int,
     auto_save_enabled: bool,
     auto_save_path: str,
+    lidar_vertical_units: str = "",
+    lidar_dem_path: str = "",
 ) -> dict[str, Any]:
     return {
         "project_name": project_name,
         "unit_poly_path": unit_poly_path,
         "reference_data_path": reference_data_path,
         "lidar_data_path": lidar_data_path,
+        "lidar_vertical_units": lidar_vertical_units,
+        "lidar_dem_path": lidar_dem_path,
         "unit_name": unit_name,
         "threads": int(threads),
         "auto_save_enabled": bool(auto_save_enabled),
@@ -72,6 +76,8 @@ def serialize_project_settings(project_settings: ProjectSettings) -> dict[str, A
         "unitName": project_settings.unitName,
         "savePath": project_settings.savePath,
         "nThread": int(project_settings.nThread),
+        "lidarVerticalUnits": project_settings.lidarVerticalUnits,
+        "lidarDemPath": project_settings.lidarDemPath,
     }
 
 
@@ -86,6 +92,8 @@ def deserialize_project_settings(payload: Mapping[str, Any]) -> ProjectSettings:
         payload.get("unitName", ""),
         payload.get("savePath", ""),
         int(payload["nThread"]),
+        payload.get("lidarVerticalUnits", ""),
+        payload.get("lidarDemPath", ""),
     )
 
 
@@ -159,6 +167,8 @@ def read_project_settings_file(path: str | Path) -> LoadedProjectSettings:
             unit_poly_path=str(project_settings_payload.get("unitPolyPath", "")),
             reference_data_path=str(project_settings_payload.get("refDataPath", "")),
             lidar_data_path=str(project_settings_payload.get("lidarPath", "")),
+            lidar_vertical_units=str(project_settings_payload.get("lidarVerticalUnits", "")),
+            lidar_dem_path=str(project_settings_payload.get("lidarDemPath", "")),
             unit_name=str(project_settings_payload.get("unitName", "")),
             threads=int(project_settings_payload.get("nThread", 1)),
             auto_save_enabled=bool(project_settings_payload.get("savePath", "")),

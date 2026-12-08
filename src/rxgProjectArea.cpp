@@ -12,7 +12,10 @@ rxgprojectarea.cpp
 */
 
 #include "rxgProjectArea.hpp"
+#include "rxgRawLidar.hpp"
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -58,36 +61,66 @@ namespace rxgaming {
             }
             progressCallback(ProgressEvent{stage, message, unitIndex, unitName, completed, total});
         }
+
+        rxtools::allometry::DbhModel fit_dbh_model(const ProjectSettings& ps, const lapis::Extent& extent,
+            const lapis::LinearUnit& units, const ProgressCallback& progress) {
+            emit_progress(progress, "read_fia", "Reading FIA data from " + ps.fiaPath);
+            auto reader = rxtools::allometry::FIAReader(ps.fiaPath);
+            const auto distance = units.convertOneToThis(10000, lapis::linearUnitPresets::meter);
+            const lapis::Extent buffered(extent.xmin() - distance, extent.xmax() + distance,
+                extent.ymin() - distance, extent.ymax() + distance, extent.crs());
+            if (!reader.limitByExtent(buffered)) {
+                throw std::runtime_error("No FIA plots in buffered extent of project area.");
+            }
+            emit_progress(progress, "build_fia_map", "Building FIA plot tree map");
+            reader.makePlotTreeMap(std::vector<std::string>{ "DIA" });
+            const auto trees = reader.collapsePlotTreeMap();
+            emit_progress(progress, "fit_dbh_model", "Fitting DBH model");
+            return rxtools::allometry::DbhModel(trees.height, trees.get("DIA"),
+                lapis::linearUnitPresets::internationalFoot, lapis::linearUnitPresets::internationalInch);
+        }
     }
 
     RxGamingProjectArea::RxGamingProjectArea(const ProjectSettings& ps, const ProgressCallback& progressCallback) {
         emit_progress(progressCallback, "load_units", "Loading unit polygons from " + ps.unitPolyPath);
         auto unitPolygon = lapis::VectorDataset<lapis::MultiPolygon>(ps.unitPolyPath);
         emit_progress(progressCallback, "load_lidar", "Loading lidar dataset from " + ps.lidarPath);
-        auto lidar = processedfolder::readProcessedFolder(ps.lidarPath);
+        const auto source = resolve_lidar_source(ps.lidarPath);
+        if (!source.pointFiles.empty()) {
+            emit_progress(progressCallback, "validate_lidar", "Validating LAS/LAZ metadata");
+            const auto tiles = read_lidar_tiles(source.pointFiles, ps.lidarVerticalUnits);
+            auto crs = lapis::CoordRef(lapis::getHorizontalCrs(tiles.front().extent.crs().getSharedPtr()));
+            crs.setZUnits(lapis::linearUnitPresets::meter);
+            if (!unitPolygon.nFeature() || unitPolygon.crs().isEmpty()) {
+                throw std::runtime_error("LAS/LAZ import requires treatment polygons with a defined coordinate reference system.");
+            }
+            emit_progress(progressCallback, "project_units", "Projecting units into lidar CRS");
+            if (!unitPolygon.crs().isConsistentHoriz(crs)
+                && !lapis::CoordTransformFactory::getTransform(unitPolygon.crs(), crs).getSharedPtr()) {
+                throw std::runtime_error("Unable to project the treatment polygons into the LAS/LAZ coordinate reference system.");
+            }
+            unitPolygon.projectInPlace(crs);
+            const auto& unitExtent = unitPolygon.extent();
+            if (!std::isfinite(unitExtent.xmin()) || !std::isfinite(unitExtent.xmax())
+                || !std::isfinite(unitExtent.ymin()) || !std::isfinite(unitExtent.ymax())) {
+                throw std::runtime_error("Treatment polygons could not be projected into the LAS/LAZ coordinate reference system.");
+            }
+            if (std::none_of(tiles.begin(), tiles.end(), [&](const auto& tile) { return tile.extent.touches(unitExtent); })) {
+                throw std::runtime_error("The point clouds and treatment units do not overlap.");
+            }
+            const auto dbhModel = fit_dbh_model(ps, unitExtent, crs.getXYLinearUnits().value(), progressCallback);
+            rxUnits = build_raw_lidar_units(ps, tiles, unitPolygon, dbhModel, progressCallback);
+            emit_progress(progressCallback, "finished", "Finished building project area with " + std::to_string(rxUnits.size()) + " units");
+            return;
+        }
+        if (!source.processed) {
+            throw std::runtime_error("No processed lidar dataset or LAS/LAZ tiles found at " + ps.lidarPath);
+        }
+        const auto& lidar = source.processed;
 
         emit_progress(progressCallback, "project_units", "Projecting units into lidar CRS");
         unitPolygon.projectInPlace(lidar->crs());
-
-        emit_progress(progressCallback, "read_fia", "Reading FIA data from " + ps.fiaPath);
-        auto reader = rxtools::allometry::FIAReader(ps.fiaPath);
-        auto dist = lidar->units().value().convertOneToThis(10000, lapis::linearUnitPresets::meter);
-        lapis::Extent e(
-            unitPolygon.extent().xmin() - dist,
-            unitPolygon.extent().xmax() + dist, 
-            unitPolygon.extent().ymin() - dist,
-            unitPolygon.extent().ymax() + dist,
-            unitPolygon.crs());
-        auto n = reader.limitByExtent(e);
-        if (!n) {
-            throw std::runtime_error("No FIA plots in buffered extent of project area.");
-        }
-
-        emit_progress(progressCallback, "build_fia_map", "Building FIA plot tree map");
-        reader.makePlotTreeMap(std::vector<std::string>{ "DIA" });
-        auto allTrees = reader.collapsePlotTreeMap();
-        emit_progress(progressCallback, "fit_dbh_model", "Fitting DBH model");
-        auto dbhModel = rxtools::allometry::DbhModel(allTrees.height, allTrees.get("DIA"), lapis::linearUnitPresets::internationalFoot, lapis::linearUnitPresets::internationalInch);
+        const auto dbhModel = fit_dbh_model(ps, unitPolygon.extent(), lidar->units().value(), progressCallback);
 
         std::pair<lapis::coord_t, lapis::coord_t> expectedRes{};
         auto units = lidar->units();
