@@ -1,6 +1,6 @@
 {
     "name": "rxgaming",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "dependencies": [
         "hdf5",
         "nlohmann-json",

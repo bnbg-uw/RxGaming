@@ -64,6 +64,8 @@ class TestProjectSettingsActivity(unittest.TestCase):
         self.original_poll_project_area_build = projectsettingsactivity_module.poll_project_area_build
         self.original_finish_project_area_build = projectsettingsactivity_module.finish_project_area_build
         self.original_inspect_lidar_source = projectsettingsactivity_module.inspect_lidar_source
+        self.cancel_build = self.enterContext(patch.object(projectsettingsactivity_module, "cancel_project_area_build"))
+        self.validate_raw_folder = self.enterContext(patch.object(projectsettingsactivity_module, "validate_raw_lidar_project_folder"))
         projectsettingsactivity_module.inspect_lidar_source = lambda path, check=False: (
             ("processed", "") if Path(path).is_dir() else ("", "")
         )
@@ -348,6 +350,7 @@ class TestProjectSettingsActivity(unittest.TestCase):
             self.assertIsNone(activity.worker)
             assert worker is not None
             self.assertIsNone(worker.handle)
+            self.cancel_build.assert_called_once_with(handle)
 
     def test_finalize_raises_while_build_is_running(self) -> None:
         worker = projectsettingsactivity_module.ProjectBuildWorker(
@@ -535,6 +538,8 @@ class TestProjectSettingsActivity(unittest.TestCase):
                 self.assertEqual(str(cloud), activity.lidar_data_path_edit.text())
                 self.assertFalse(activity.lidar_vertical_units_edit.isHidden())
                 self.assertFalse(activity.lidar_dem_path_edit.isHidden())
+                self.assertFalse(activity.auto_save_checkbox.isVisible())
+                self.assertTrue(activity.auto_save_line_edit.isEnabled())
 
                 for folder in (tiles, processed):
                     with patch.object(qt_widgets.QFileDialog, "getExistingDirectory", return_value=str(folder)):
@@ -542,6 +547,8 @@ class TestProjectSettingsActivity(unittest.TestCase):
                     activity._refresh_lidar_source()
                     self.assertEqual(str(folder), activity.lidar_data_path_edit.text())
                     self.assertEqual(folder == processed, activity.lidar_dem_path_edit.isHidden())
+                    self.assertEqual(folder == processed, activity.auto_save_checkbox.isVisible())
+                    self.assertEqual(folder == tiles, activity.auto_save_line_edit.isEnabled())
             activity.window.close()
 
     def test_raw_lidar_auto_prompts_only_for_missing_vertical_units(self) -> None:
@@ -551,6 +558,8 @@ class TestProjectSettingsActivity(unittest.TestCase):
             cloud = root / "canopy.las"
             cloud.touch()
             activity.lidar_data_path_edit.set_text(str(cloud))
+            project_folder = root / "new-project"
+            activity.auto_save_line_edit.set_text(str(project_folder))
             with (
                 patch.object(projectsettingsactivity_module, "inspect_lidar_source", side_effect=lambda path, check=False: (
                     "raw", path if check else ""
@@ -564,6 +573,7 @@ class TestProjectSettingsActivity(unittest.TestCase):
                 settings = build.call_args.args[0]
                 self.assertEqual("us-ft", settings.lidarVerticalUnits)
                 self.assertEqual("", settings.lidarDemPath)
+                self.assertEqual(str(project_folder.resolve()), settings.savePath)
                 self.assertEqual(2, prompt.call_count)
                 self.assertEqual("us-ft", activity.save()["ProjectSettingsForm"]["lidar_vertical_units"])
             activity.window.close()
@@ -575,6 +585,7 @@ class TestProjectSettingsActivity(unittest.TestCase):
             cloud = root / "canopy.las"
             cloud.touch()
             activity.lidar_data_path_edit.set_text(str(cloud))
+            activity.auto_save_line_edit.set_text(str(root / "new-project"))
             activity.lidar_dem_path_edit.set_text(str(root / "missing.tif"))
             with (
                 patch.object(projectsettingsactivity_module, "inspect_lidar_source", return_value=("raw", "")),
@@ -584,6 +595,91 @@ class TestProjectSettingsActivity(unittest.TestCase):
                 activity.start_clicked()
                 notify.assert_called_once_with("The ground DEM must be an existing raster file.")
                 build.assert_not_called()
+            activity.window.close()
+
+    def test_legacy_raw_settings_require_a_project_folder_at_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            activity = self._make_activity(root)
+            cloud = root / "canopy.las"
+            cloud.touch()
+            legacy_form = activity._collect_form_state()
+            legacy_form.pop("auto_save_enabled")
+            legacy_form.pop("auto_save_path")
+            legacy_form["lidar_data_path"] = str(cloud)
+            with (
+                patch.object(projectsettingsactivity_module, "inspect_lidar_source", return_value=("raw", "")),
+                patch.object(activity, "notify_exception") as notify,
+                patch.object(projectsettingsactivity_module, "start_project_area_build") as build,
+            ):
+                activity._apply_form_state(legacy_form)
+                self.assertTrue(activity.auto_save_line_edit.isEnabled())
+                activity.start_clicked()
+                notify.assert_called_once_with("Choose an Auto-Save project folder for raw LAS/LAZ imports.")
+                build.assert_not_called()
+            activity.window.close()
+
+    def test_raw_project_folder_volume_error_prevents_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            activity = self._make_activity(root)
+            cloud = root / "canopy.las"
+            cloud.touch()
+            activity.lidar_data_path_edit.set_text(str(cloud))
+            project_folder = root / "project"
+            activity.auto_save_line_edit.set_text(str(project_folder))
+            self.validate_raw_folder.side_effect = RuntimeError("Choose a folder outside the system volume.")
+            with (
+                patch.object(projectsettingsactivity_module, "inspect_lidar_source", return_value=("raw", "")),
+                patch.object(activity, "notify_exception") as notify,
+                patch.object(projectsettingsactivity_module, "start_project_area_build") as build,
+            ):
+                activity.start_clicked()
+                self.validate_raw_folder.assert_called_once_with(str(project_folder))
+                notify.assert_called_once_with("Choose a folder outside the system volume.")
+                build.assert_not_called()
+            activity.window.close()
+
+    def test_processed_lidar_can_start_without_auto_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            activity = self._make_activity(Path(tmpdir))
+            with patch.object(projectsettingsactivity_module, "start_project_area_build") as build:
+                activity.start_clicked()
+                self.assertEqual("", build.call_args.args[0].savePath)
+                self.validate_raw_folder.assert_not_called()
+            activity.window.close()
+
+    def test_successful_raw_import_writes_initial_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            activity = self._make_activity(root)
+            cloud = root / "canopy.las"
+            cloud.touch()
+            activity.lidar_data_path_edit.set_text(str(cloud))
+            target = root / "project"
+            activity.auto_save_line_edit.set_text(str(target))
+
+            class FakeProjectArea:
+                rxUnits = []
+
+            projectsettingsactivity_module.ProjectArea = FakeProjectArea
+            self._install_fake_build_api([
+                self.FakeBuildHandle(
+                    [self.FakeBuildSnapshot(status="succeeded")],
+                    result=FakeProjectArea(),
+                ),
+            ])
+            with (
+                patch.object(projectsettingsactivity_module, "inspect_lidar_source", return_value=("raw", "")),
+                patch.object(projectsettingsactivity_module, "write_project_snapshot") as write,
+                patch.object(activity_module.Activity, "start_activity") as launch,
+            ):
+                activity.start_clicked()
+                self._wait_until(lambda: launch.called)
+                write.assert_called_once()
+                self.assertEqual(str(target.resolve()), write.call_args.args[0])
+                self.assertEqual(str(cloud), write.call_args.kwargs["form_state"]["lidar_data_path"])
+                self.assertEqual(str(target.resolve()), launch.call_args.args[2]["ProjectSnapshotPath"])
             activity.window.close()
 
     def _make_activity(self, tmpdir: Path) -> projectsettingsactivity_module.ProjectSettingsActivity:
@@ -622,6 +718,128 @@ if __name__ == "__main__":
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not available in the test runtime")
+@unittest.skipUnless(os.environ.get("RXGAMING_LIDAR_TEST_FOLDER"), "Set a non-system Auto-Save drive for native LiDAR tests.")
+class TestNativeLidarScratch(unittest.TestCase):
+    def test_chunked_canopy_and_watershed_match_full_unit_on_flat_ground(self) -> None:
+        from struct import pack_into, unpack_from
+
+        import numpy as np
+        import rxgaming_core as core
+
+        self.assertEqual("rxgaming_core", core.ProjectArea.__module__, "Rebuild and load the native extension first.")
+        repo = Path(__file__).resolve().parents[2]
+        fixtures = repo / "testdata" / "las-laz"
+        resources = repo / "resources"
+        core.set_proj_db_path(str(resources))
+        source = (fixtures / "two-crowns.las").read_bytes()
+        point_offset = unpack_from("<I", source, 96)[0]
+        record_size = unpack_from("<H", source, 105)[0]
+        point_count = unpack_from("<I", source, 107)[0]
+
+        def duplicate_returns(path: Path, copies: int) -> None:
+            header = bytearray(source[:point_offset])
+            pack_into("<II", header, 107, point_count * copies, point_count * copies)
+            with path.open("wb") as output:
+                output.write(header)
+                for offset in range(point_offset, len(source), record_size):
+                    output.write(source[offset:offset + record_size] * copies)
+
+        with tempfile.TemporaryDirectory(dir=os.environ["RXGAMING_LIDAR_TEST_FOLDER"]) as tmpdir:
+            root = Path(tmpdir)
+
+            def import_unit(name: str, copies: int) -> tuple[object, bool]:
+                cloud = root / f"{name}.las"
+                project = root / name
+                duplicate_returns(cloud, copies)
+                settings = core.ProjectSettings(
+                    name, str(fixtures / "unit.shp"), "", str(resources / "mcs_prop.csv"),
+                    str(resources / "fia"), str(cloud), "NAME", str(project), 1,
+                )
+                handle = core.start_project_area_build(settings)
+                used_scratch = False
+                deadline = time.monotonic() + 180
+                try:
+                    while time.monotonic() < deadline:
+                        used_scratch |= any(project.glob(".rxgaming-lidar-*"))
+                        status = core.poll_project_area_build(handle)
+                        if status.status != "running":
+                            area = core.finish_project_area_build(handle)
+                            self.assertEqual(1, len(area.rxUnits))
+                            self.assertFalse(any(project.glob(".rxgaming-lidar-*")))
+                            return area.rxUnits[0], used_scratch
+                        time.sleep(0.01)
+                    self.fail("Timed out waiting for the native LiDAR fixture.")
+                finally:
+                    core.cancel_project_area_build(handle)
+
+            # The larger fixture crosses the terrain-return limit after clipping.
+            full, full_used_scratch = import_unit("full", 11)
+            chunked, chunked_used_scratch = import_unit("chunked", 1600)
+            self.assertFalse(full_used_scratch)
+            self.assertTrue(chunked_used_scratch)
+            np.testing.assert_allclose(chunked.get_chm(), full.get_chm(), rtol=0, atol=1e-9, equal_nan=True)
+            np.testing.assert_array_equal(chunked.get_basin(), full.get_basin())
+            np.testing.assert_allclose(chunked.get_taos(), full.get_taos(), rtol=0, atol=1e-9)
+
+    def _import_canopy_points(self, points: list[tuple[float, float, float, int]]) -> object:
+        from runpy import run_path
+
+        import rxgaming_core as core
+
+        self.assertEqual("rxgaming_core", core.ProjectArea.__module__, "Rebuild and load the native extension first.")
+        repo = Path(__file__).resolve().parents[2]
+        fixtures = repo / "testdata" / "las-laz"
+        resources = repo / "resources"
+        core.set_proj_db_path(str(resources))
+
+        with tempfile.TemporaryDirectory(dir=os.environ["RXGAMING_LIDAR_TEST_FOLDER"]) as tmpdir:
+            root = Path(tmpdir)
+            cloud = root / "canopy.las"
+            write_las = run_path(str(fixtures / "make_fixtures.py"))["write_las"]
+            write_las(cloud, points)
+            settings = core.ProjectSettings(
+                "Lapis canopy regression", str(fixtures / "unit.shp"), "", str(resources / "mcs_prop.csv"),
+                str(resources / "fia"), str(cloud), "NAME", str(root / "project"), 1,
+                lidarDemPath=str(fixtures / "ground.asc"),
+            )
+            area = core.ProjectArea(settings)
+            self.assertEqual(1, len(area.rxUnits))
+            return area.rxUnits[0]
+
+    def test_lapis_footprint_and_directional_fill_use_original_maxima(self) -> None:
+        import numpy as np
+
+        # Each cardinal offset reaches the next cell, but neither diagonal component does.
+        unit = self._import_canopy_points([(600_005.10, 5_260_003.35, 112, 5)])
+        epsilon = 1e-6
+        smoothed = 12 - 2 * epsilon / 3
+        filled = 12 - 2 * epsilon / (2 + 1 / np.sqrt(2))
+        np.testing.assert_allclose(unit.get_chm(), [[smoothed, filled], [smoothed, smoothed]], rtol=0, atol=1e-10)
+        np.testing.assert_array_equal(unit.get_basin(), [[2, 2], [2, 2]])
+        np.testing.assert_allclose(unit.get_taos()[:, :2], [[600_004.875, 5_260_003.875]], rtol=0, atol=1e-9)
+
+    def test_lapis_watershed_uses_fifo_within_a_height_bin(self) -> None:
+        import numpy as np
+
+        # The right peak and its inner neighbor are slightly higher, but share bins with the left pair.
+        heights = [10.01, 8, 2.01, 8, 10.02]
+        points = [(600_004.125 + 0.75 * i, 5_260_002.375, 100 + height, 5) for i, height in enumerate(heights)]
+        unit = self._import_canopy_points(points)
+        np.testing.assert_allclose(unit.get_chm(), [[9.005, 20.02 / 3, 18.01 / 3, 20.03 / 3, 9.01]], rtol=0, atol=1e-9)
+        np.testing.assert_array_equal(unit.get_basin(), [[2, 2, 2, 3, 3]])
+
+    def test_exterior_treetop_competes_and_interior_plateau_has_one_seed(self) -> None:
+        import numpy as np
+
+        heights = [12, 10, 2, 4, 10, 10, 4, 2]
+        points = [(600_000.375 + 0.75 * i, 5_260_002.375, 100 + height, 5) for i, height in enumerate(heights)]
+        unit = self._import_canopy_points(points)
+        np.testing.assert_allclose(unit.get_chm(), [[8, 16 / 3, 16 / 3, 8, 8, 16 / 3, 3]], rtol=0, atol=1e-9)
+        np.testing.assert_array_equal(unit.get_basin(), [[1, 1, 3, 3, 3, 3, 3]])
+        np.testing.assert_allclose(unit.get_taos()[:, :4],
+            [[600_003.375, 5_260_002.375, 8, np.sqrt(5 * 0.75**2 / np.pi)]], rtol=0, atol=1e-9)
+
+
 class TestGamingActivity(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

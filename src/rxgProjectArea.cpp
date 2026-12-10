@@ -81,12 +81,14 @@ namespace rxgaming {
         }
     }
 
-    RxGamingProjectArea::RxGamingProjectArea(const ProjectSettings& ps, const ProgressCallback& progressCallback) {
+    RxGamingProjectArea::RxGamingProjectArea(const ProjectSettings& ps, const ProgressCallback& progressCallback,
+        const std::function<void()>& checkpoint) {
         emit_progress(progressCallback, "load_units", "Loading unit polygons from " + ps.unitPolyPath);
         auto unitPolygon = lapis::VectorDataset<lapis::MultiPolygon>(ps.unitPolyPath);
         emit_progress(progressCallback, "load_lidar", "Loading lidar dataset from " + ps.lidarPath);
         const auto source = resolve_lidar_source(ps.lidarPath);
         if (!source.pointFiles.empty()) {
+            validate_raw_lidar_project_folder(ps.savePath);
             emit_progress(progressCallback, "validate_lidar", "Validating LAS/LAZ metadata");
             const auto tiles = read_lidar_tiles(source.pointFiles, ps.lidarVerticalUnits);
             auto crs = lapis::CoordRef(lapis::getHorizontalCrs(tiles.front().extent.crs().getSharedPtr()));
@@ -109,7 +111,7 @@ namespace rxgaming {
                 throw std::runtime_error("The point clouds and treatment units do not overlap.");
             }
             const auto dbhModel = fit_dbh_model(ps, unitExtent, crs.getXYLinearUnits().value(), progressCallback);
-            rxUnits = build_raw_lidar_units(ps, tiles, unitPolygon, dbhModel, progressCallback);
+            rxUnits = build_raw_lidar_units(ps, tiles, unitPolygon, dbhModel, progressCallback, checkpoint);
             emit_progress(progressCallback, "finished", "Finished building project area with " + std::to_string(rxUnits.size()) + " units");
             return;
         }
@@ -121,21 +123,6 @@ namespace rxgaming {
         emit_progress(progressCallback, "project_units", "Projecting units into lidar CRS");
         unitPolygon.projectInPlace(lidar->crs());
         const auto dbhModel = fit_dbh_model(ps, unitPolygon.extent(), lidar->units().value(), progressCallback);
-
-        std::pair<lapis::coord_t, lapis::coord_t> expectedRes{};
-        auto units = lidar->units();
-        if (lidar->type() == processedfolder::RunType::fusion) {
-            if(units->name() == "metre") {
-                expectedRes.first = 0.75;
-            }
-            else {
-                expectedRes.first = 2.4606;
-            }
-        }
-        else {
-            expectedRes.first = lidar->csmAlignment()->xres();
-        }
-        expectedRes.second = 0;
 
         emit_progress(progressCallback, "load_mask", "Loading shared mask raster");
         auto l = lapis::VectorDataset<lapis::MultiPolygon>(processedfolder::stringOrThrow(lidar->tileLayoutVector()));
@@ -219,14 +206,12 @@ namespace rxgaming {
                             if (e) {
                                 if (unit.getGeometry().overlapsExtent(e.value())) {
                                     auto thisBasinMap = lapis::Raster<int>(processedfolder::stringOrThrow(lidar->watershedSegmentRaster(j))) + i * 10000;
-                                    //thisBasinMap.repairResolution(expectedRes.first, expectedRes.first, expectedRes.second, expectedRes.second);
 
                                     basinMap.push_back(thisBasinMap);
 
                                     auto s = processedfolder::stringOrThrow(lidar->csmRaster(j));
                                     if (std::find(usedTiles.begin(), usedTiles.end(), s) == usedTiles.end()) {
                                         auto thisChm = lapis::Raster<double>(s);
-                                        //thisChm.repairResolution(expectedRes.first, expectedRes.first, expectedRes.second, expectedRes.second);
                                         chm.push_back(thisChm);
                                         usedTiles.emplace(s);
                                     }

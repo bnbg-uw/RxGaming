@@ -1,6 +1,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -26,6 +27,7 @@ namespace {
     };
 
     struct ProjectAreaBuildState {
+        std::atomic_bool cancelled{false};
         std::mutex mutex;
         ProjectAreaBuildSnapshot snapshot;
         std::optional<rxgaming::RxGamingProjectArea> projectArea;
@@ -76,7 +78,11 @@ namespace {
                 };
 
                 try {
-                    auto projectArea = rxgaming::RxGamingProjectArea(ps, progressCallback);
+                    auto projectArea = rxgaming::RxGamingProjectArea(ps, progressCallback, [state] {
+                        if (state->cancelled.load()) {
+                            throw std::runtime_error("LiDAR import cancelled.");
+                        }
+                    });
                     state->storeSuccess(std::move(projectArea));
                 }
                 catch (const std::exception& e) {
@@ -92,9 +98,12 @@ namespace {
         ProjectAreaBuildHandle& operator=(const ProjectAreaBuildHandle&) = delete;
 
         ~ProjectAreaBuildHandle() {
-            if (worker_.joinable()) {
-                worker_.join();
-            }
+            cancel();
+        }
+
+        void cancel() {
+            state_->cancelled.store(true);
+            join_worker();
         }
 
         ProjectAreaBuildSnapshot poll() {
@@ -113,9 +122,9 @@ namespace {
                 state_->finalized = true;
             }
 
-            if (worker_.joinable()) {
+            {
                 py::gil_scoped_release release;
-                worker_.join();
+                join_worker();
             }
 
             std::optional<rxgaming::RxGamingProjectArea> completedArea;
@@ -140,8 +149,16 @@ namespace {
         }
 
     private:
+        void join_worker() {
+            std::lock_guard<std::mutex> lock(workerMutex_);
+            if (worker_.joinable()) {
+                worker_.join();
+            }
+        }
+
         std::shared_ptr<ProjectAreaBuildState> state_;
         std::thread worker_;
+        std::mutex workerMutex_;
     };
 
     std::shared_ptr<ProjectAreaBuildHandle> start_project_area_build(const rxgaming::ProjectSettings& ps) {
@@ -168,9 +185,15 @@ PYBIND11_MODULE(rxgaming_core, m) {
     m.def("set_seed", &rxgaming::set_seed, "Set the random seed");
     m.def("inspect_lidar_source", &rxgaming::inspect_lidar_source, py::arg("path"),
         py::arg("check_vertical_units") = false, py::call_guard<py::gil_scoped_release>());
+    m.def("validate_raw_lidar_project_folder", &rxgaming::validate_raw_lidar_project_folder, py::arg("path"));
     m.def("start_project_area_build", &start_project_area_build, py::arg("ps"), "Start a ProjectArea build in the background.");
     m.def("poll_project_area_build", &poll_project_area_build, py::arg("handle"), "Poll the latest ProjectArea build progress.");
     m.def("finish_project_area_build", &finish_project_area_build, py::arg("handle"), "Finalize a completed ProjectArea build.");
+    m.def("cancel_project_area_build", [](const std::shared_ptr<ProjectAreaBuildHandle>& handle) {
+        if (handle) {
+            handle->cancel();
+        }
+    }, py::arg("handle"), py::call_guard<py::gil_scoped_release>());
     m.def(
         "save_project_area",
         &rxgaming::save_project_area,

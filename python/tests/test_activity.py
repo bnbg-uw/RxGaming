@@ -32,6 +32,12 @@ if QApplication is not None:
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not available in the test runtime")
+class TestActivity(unittest.TestCase):
+    def test_application_version(self) -> None:
+        self.assertEqual("1.1.0", activity_module.Activity.version)
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not available in the test runtime")
 class TestSaveStateActivity(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

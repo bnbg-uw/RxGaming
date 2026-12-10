@@ -14,6 +14,7 @@ Application entry point for running RxGaming with a standard PySide6 startup flo
 
 from __future__ import annotations
 
+import ctypes
 import os
 from pathlib import Path
 import sys
@@ -105,7 +106,20 @@ def _bootstrap_native_dll_directories(base_path: Path | None = None) -> list[Any
     return [os.add_dll_directory(str(path)) for path in _iter_native_dll_directories(base_path)]
 
 
+def _set_windows_taskbar_identity() -> None:
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+
+    set_app_id = ctypes.WinDLL("shell32").SetCurrentProcessExplicitAppUserModelID
+    set_app_id.argtypes = (ctypes.c_wchar_p,)
+    set_app_id.restype = ctypes.c_long
+    set_app_id("UniversityOfWashington.RxGaming")
+
+
 _DLL_DIR_HANDLES = _bootstrap_native_dll_directories()
+
+# Importing activity creates the Qt application, so identify the process first.
+_set_windows_taskbar_identity()
 
 from activity import Activity
 from loadstateactivity import LoadStateActivity

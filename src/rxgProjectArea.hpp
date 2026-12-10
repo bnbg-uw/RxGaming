@@ -36,7 +36,8 @@ namespace rxgaming {
         std::vector<RxGamingRxUnit> rxUnits;
         
         RxGamingProjectArea() = default;
-        RxGamingProjectArea(const ProjectSettings& ps, const ProgressCallback& progressCallback = ProgressCallback());
+        RxGamingProjectArea(const ProjectSettings& ps, const ProgressCallback& progressCallback = ProgressCallback(),
+            const std::function<void()>& checkpoint = {});
         explicit RxGamingProjectArea(std::vector<RxGamingRxUnit> units);
         
     };

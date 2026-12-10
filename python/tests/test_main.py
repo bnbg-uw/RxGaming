@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -31,6 +32,34 @@ if QApplication is not None:
     assert MAIN_SPEC.loader is not None
     main_module = importlib.util.module_from_spec(MAIN_SPEC)
     MAIN_SPEC.loader.exec_module(main_module)
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not available in the test runtime")
+class TestWindowsTaskbarIdentity(unittest.TestCase):
+    def test_packaged_windows_app_registers_rxgaming_identity(self) -> None:
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(main_module.ctypes, "WinDLL", create=True) as load_library,
+        ):
+            main_module._set_windows_taskbar_identity()
+
+        load_library.assert_called_once_with("shell32")
+        load_library.return_value.SetCurrentProcessExplicitAppUserModelID.assert_called_once_with(
+            "UniversityOfWashington.RxGaming"
+        )
+
+    def test_other_launches_keep_the_default_identity(self) -> None:
+        for platform, frozen in (("win32", False), ("linux", True)):
+            with (
+                self.subTest(platform=platform, frozen=frozen),
+                patch.object(sys, "platform", platform),
+                patch.object(sys, "frozen", frozen, create=True),
+                patch.object(main_module.ctypes, "WinDLL", create=True) as load_library,
+            ):
+                main_module._set_windows_taskbar_identity()
+
+                load_library.assert_not_called()
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not available in the test runtime")

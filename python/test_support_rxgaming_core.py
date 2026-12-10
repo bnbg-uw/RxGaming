@@ -64,6 +64,8 @@ def ensure_rxgaming_core_test_module() -> types.ModuleType:
     module.start_project_area_build = getattr(module, "start_project_area_build", lambda project_settings: object())
     module.poll_project_area_build = getattr(module, "poll_project_area_build", lambda handle: StubProjectAreaBuildSnapshot())
     module.finish_project_area_build = getattr(module, "finish_project_area_build", lambda handle: StubProjectArea())
+    module.cancel_project_area_build = getattr(module, "cancel_project_area_build", lambda handle: None)
+    module.validate_raw_lidar_project_folder = getattr(module, "validate_raw_lidar_project_folder", lambda path: None)
     module.load_project_area = getattr(module, "load_project_area", lambda path: StubProjectArea())
     module.save_project_area = getattr(module, "save_project_area", lambda project_area, path: Path(path).write_bytes(b"stub"))
     module.set_proj_db_path = getattr(module, "set_proj_db_path", lambda path: None)

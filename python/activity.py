@@ -105,7 +105,7 @@ class Activity(ABC):
     _stopping: ClassVar[bool] = False  # Flag, True when application is shutting down
     _event_loop_running: ClassVar[bool] = False
     _last_activity_handler: ClassVar[Callable[[type[Activity], SavedState], None] | None] = None
-    version = "1.0.11"
+    version = "1.1.0"
     
     try_to_save = False
     """Set to ``True`` if you want the application to prompt the user to save when exiting."""

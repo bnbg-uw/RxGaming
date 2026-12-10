@@ -34,15 +34,18 @@ from PySide6.QtWidgets import (
 )
 
 from activity import Activity, SavedState, WindowMode
+from gaming_ui.state import StandViewState
 from gamingactivity import GamingActivity
-from persistence import build_form_state, project_root_has_existing_save, write_project_settings_file
+from persistence import build_form_state, project_root_has_existing_save, write_project_settings_file, write_project_snapshot
 from rxgaming_core import (
     ProjectArea,
     ProjectSettings,
+    cancel_project_area_build,
     finish_project_area_build,
     inspect_lidar_source,
     poll_project_area_build,
     start_project_area_build,
+    validate_raw_lidar_project_folder,
 )
 from widgets import QFileSelectionLineEdit
 
@@ -59,6 +62,7 @@ class ProjectSettingsActivity(Activity):
         self.fia_path = kwargs["fia_path"]
         self.worker = None
         self._closed = False
+        self._raw_lidar_selected = False
         self._last_progress_line = ""
         self._progress_timer = QTimer(self.window)
         self._progress_timer.setInterval(PROGRESS_POLL_INTERVAL_MS)
@@ -153,20 +157,11 @@ class ProjectSettingsActivity(Activity):
         del checked
 
         auto_save_text = self.auto_save_line_edit.text().strip()
-        auto_save_path = Path(auto_save_text) if self.auto_save_checkbox.isChecked() else None
         unit_poly_path = Path(self.unit_poly_path_edit.text())
         lidar_text = self.lidar_data_path_edit.text().strip()
         lidar_data_path = Path(lidar_text)
         reference_text = self.reference_data_path_edit.text()
         reference_data_path = Path(reference_text) if reference_text else None
-
-        if auto_save_path is not None:
-            if auto_save_text == "":
-                self.notify_exception("Enter a project folder path before enabling Auto-Save.")
-                return
-            if not auto_save_path.parent.exists():
-                self.notify_exception("The parent folder for the project folder does not exist. Enter a valid folder path before continuing.")
-                return
 
         if not unit_poly_path.exists():
             self.notify_exception("The unit polygon file path does not exist. Enter a valid file path before continuing.")
@@ -188,8 +183,19 @@ class ProjectSettingsActivity(Activity):
             self._show_raw_lidar_options(source == "raw")
             if not source:
                 raise ValueError("Choose a processed lidar folder, a LAS/LAZ file, or a folder of LAS/LAZ tiles.")
+            auto_save_path = None
+            if source == "raw" or self.auto_save_checkbox.isChecked():
+                if not auto_save_text:
+                    if source == "raw":
+                        raise ValueError("Choose an Auto-Save project folder for raw LAS/LAZ imports.")
+                    raise ValueError("Enter a project folder path before enabling Auto-Save.")
+                auto_save_path = Path(auto_save_text)
+                if not auto_save_path.parent.exists():
+                    raise ValueError("The parent folder for the project folder does not exist. Enter a valid folder path before continuing.")
             dem_path = ""
             if source == "raw":
+                validate_raw_lidar_project_folder(str(auto_save_path))
+                auto_save_path = auto_save_path.resolve()
                 dem_path = self.lidar_dem_path_edit.text().strip()
                 if dem_path and not Path(dem_path).is_file():
                     raise ValueError("The ground DEM must be an existing raster file.")
@@ -238,6 +244,8 @@ class ProjectSettingsActivity(Activity):
             self.threads_edit.value(),
             vertical_units,
             dem_path,
+            raw_lidar=source == "raw",
+            form_state=self._collect_form_state(),
         )
         try:
             self.worker.start()
@@ -249,7 +257,7 @@ class ProjectSettingsActivity(Activity):
             return
         self._progress_timer.start()
 
-    def start_gamingactivity(self, result: Any, auto_save_path: str) -> None:
+    def start_gamingactivity(self, result: Any, auto_save_path: str, *, raw_lidar: bool = False) -> None:
         if not isinstance(result, dict):
             self.notify_exception(str(result))
             return
@@ -261,10 +269,23 @@ class ProjectSettingsActivity(Activity):
             return
 
         try:
-            form_state = self._collect_form_state()
+            form_state = result.get("form_state") or self._collect_form_state()
             form_state["auto_save_enabled"] = bool(auto_save_path)
             if auto_save_path:
                 form_state["auto_save_path"] = auto_save_path
+            session_state = {}
+            if raw_lidar:
+                validate_raw_lidar_project_folder(auto_save_path)
+                initial_state = StandViewState().to_dict()
+                write_project_snapshot(
+                    auto_save_path,
+                    app_version=Activity.version,
+                    project_settings=project_settings,
+                    project_area=project_area,
+                    session_state=initial_state,
+                    form_state=form_state,
+                )
+                session_state = initial_state
             Activity.start_activity(
                 GamingActivity,
                 None,
@@ -273,7 +294,7 @@ class ProjectSettingsActivity(Activity):
                     "ProjectArea": project_area,
                     "ProjectSettingsForm": form_state,
                     "ProjectSnapshotPath": auto_save_path or None,
-                    "SessionState": {},
+                    "SessionState": session_state,
                 },
                 WindowMode.Sibling,
             )
@@ -283,7 +304,7 @@ class ProjectSettingsActivity(Activity):
             self.notify_exception(message)
 
     def save_changed(self, state: int) -> None:
-        self.auto_save_line_edit.setEnabled(bool(state))
+        self.auto_save_line_edit.setEnabled(self._raw_lidar_selected or bool(state))
 
     def save_clicked(self, checked: bool = False) -> None:
         del checked
@@ -363,9 +384,10 @@ class ProjectSettingsActivity(Activity):
         result = {
             "project_settings": project_settings,
             "project_area": project_area,
+            "form_state": worker.form_state,
         }
         self._dispose_worker()
-        self.start_gamingactivity(result, worker.save_path)
+        self.start_gamingactivity(result, worker.save_path, raw_lidar=worker.raw_lidar)
 
     def _render_progress_snapshot(self, snapshot: Any) -> str:
         message = str(getattr(snapshot, "message", "") or getattr(snapshot, "error", ""))
@@ -434,7 +456,7 @@ class ProjectSettingsActivity(Activity):
             lidar_dem_path=self.lidar_dem_path_edit.text(),
             unit_name=self.unit_name_edit.text(),
             threads=self.threads_edit.value(),
-            auto_save_enabled=self.auto_save_checkbox.isChecked(),
+            auto_save_enabled=self._raw_lidar_selected or self.auto_save_checkbox.isChecked(),
             auto_save_path=self.auto_save_line_edit.text(),
         )
 
@@ -453,8 +475,15 @@ class ProjectSettingsActivity(Activity):
         self.auto_save_line_edit.set_text(str(form_state.get("auto_save_path", "")))
 
     def _show_raw_lidar_options(self, visible: bool) -> None:
+        self._raw_lidar_selected = visible
         for field in (self.lidar_vertical_units_edit, self.lidar_dem_path_edit):
             self._form_layout.setRowVisible(field, visible)
+        self._form_layout.setRowVisible(self.auto_save_checkbox, not visible)
+        self.auto_save_line_edit.setEnabled(visible or self.auto_save_checkbox.isChecked())
+        self.auto_save_line_edit.setToolTip(
+            "Raw LAS/LAZ imports require a project folder outside the Windows system drive. Large imports use it for scratch files."
+            if visible else ""
+        )
 
     def _refresh_lidar_source(self) -> None:
         self._lidar_source_timer.stop()
@@ -485,6 +514,9 @@ class ProjectBuildWorker:
         threads: int,
         lidar_vertical_units: str = "",
         lidar_dem_path: str = "",
+        *,
+        raw_lidar: bool = False,
+        form_state: dict[str, Any] | None = None,
     ):
         self.prj_name = prj_name
         self.unit = unit
@@ -497,6 +529,8 @@ class ProjectBuildWorker:
         self.threads = threads
         self.lidar_vertical_units = lidar_vertical_units
         self.lidar_dem_path = lidar_dem_path
+        self.raw_lidar = raw_lidar
+        self.form_state = form_state
         self.handle = None
         self.project_settings: ProjectSettings | None = None
 
@@ -527,4 +561,6 @@ class ProjectBuildWorker:
         return finish_project_area_build(self.handle)
 
     def dispose(self) -> None:
-        self.handle = None
+        if self.handle is not None:
+            handle, self.handle = self.handle, None
+            cancel_project_area_build(handle)
